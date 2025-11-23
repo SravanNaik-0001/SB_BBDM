@@ -95,8 +95,10 @@ results/MSAW-512/LBBDM-f4/sample_to_eval
 ## 📊 1.4 Evaluation Commands
 
 - Typical evaluation metrics:
-  - SSIM
-  - PSNR
+  - SAM
+  - CHD
+  - CW-SSIM
+  - FSIMc
   - LPIPS
   - FID
 
@@ -178,8 +180,10 @@ results/MSAW-512/LBBDM-f4/sample_to_eval
 ## 📊 2.4 Evaluation Commands
 
 - Typical evaluation metrics:
-  - SSIM
-  - PSNR
+  - SAM
+  - CHD
+  - CW-SSIM
+  - FSIMc
   - LPIPS
   - FID
 
