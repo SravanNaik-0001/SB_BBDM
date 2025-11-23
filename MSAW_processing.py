@@ -53,9 +53,24 @@ def extract_patches(RGB_directory, RGB_target_directory, target_height, target_w
 
     for directory in [RGB_target_directory, SAR_target_directory]:
         os.makedirs(directory, exist_ok=True)
+    # print(f"Found {len(RGB_file_list)} RGB and {len(SAR_file_list)} SAR files")
 
-    RGB_file_list = os.listdir(RGB_directory)
-    SAR_file_list = os.listdir(SAR_directory)
+    # RGB_file_list = os.listdir(RGB_directory)
+    # SAR_file_list = os.listdir(SAR_directory)
+    # SAYALI: To ensure matching order of files
+    RGB_file_list = sorted([f for f in os.listdir(RGB_directory) if f.endswith('.png')])
+    SAR_file_list = sorted([f for f in os.listdir(SAR_directory) if f.endswith('.png')])
+
+    # Ensure matching filenames
+    common_files = sorted(list(set(RGB_file_list) & set(SAR_file_list)))
+
+    if not common_files:
+        print(f"⚠️ No matching files found between {RGB_directory} and {SAR_directory}")
+        return
+
+    RGB_file_list = common_files
+    SAR_file_list = common_files
+
 
     total_files = len(RGB_file_list)
 
@@ -312,7 +327,11 @@ def split(RGB_json_dir, div_line_coords):
             for modality in ["PS-RGB", "SAR-Intensity"]:
                 src = f"{RGB_json_dir.replace('extract_json', 'png').replace('PS-RGB', modality)}/{base_filename}"
                 dst = f"{target_path.replace('PS-RGB', modality)}/{base_filename}"
-                shutil.copy2(src, dst)
+                # shutil.copy2(src, dst)
+                if os.path.exists(src):
+                    shutil.copy2(src, dst)
+                else:
+                    print(f"Skipping missing tile: {src}")
     print("Train & test split is done.")
 
 def remove_black_rows_cols(input_directory, output_directory, black_rate=0.95):
@@ -343,7 +362,9 @@ def remove_black_rows_cols(input_directory, output_directory, black_rate=0.95):
 
 def processing(
     orig_dir, 
-    div_line_coords, 
+    div_line_coords,
+    #sayali - added to take multiple images as input
+    multisar=1,  
     target_height=512, 
     target_width=512, 
     min_leftover_ratio=0.25,
@@ -365,6 +386,12 @@ def processing(
     """
     RGB_dir = os.path.join(orig_dir, "PS-RGB")
     SAR_dir = os.path.join(orig_dir, "SAR-Intensity")
+# sayali
+    sar_pass_dirs = sorted([d for d in os.listdir(SAR_dir) if os.path.isdir(os.path.join(SAR_dir, d))])
+    sar_pass_dirs = sar_pass_dirs[:multisar]
+
+    print("Detected SAR passes:", sar_pass_dirs)
+
     dirs = [RGB_dir, SAR_dir]
     processed_dirs = [directory + "_processed" for directory in dirs]
     RGB_dir_dict = {}
@@ -378,44 +405,130 @@ def processing(
 
     # 1. Extract JSON metadata
     extract_json(RGB_dir, dicts[0]["extract_json"])
-    extract_json(SAR_dir, dicts[1]["extract_json"])
+    # extract_json(SAR_dir, dicts[1]["extract_json"])
+
+    # sayali
+    for sar_pass in sar_pass_dirs:
+        sar_folder = os.path.join(SAR_dir, sar_pass)
+        print(f"Extracting JSON for SAR pass: {sar_pass}")
+        extract_json(sar_folder, f"{sar_folder}_processed/extract_json")
 
     # 2. Convert to PNG
     rgb_to_png(RGB_dir, dicts[0]["png"])
-    sar_to_HHVVVH_bgr2rgb(SAR_dir, dicts[1]["png"])
+    # sar_to_HHVVVH_bgr2rgb(SAR_dir, dicts[1]["png"])
+# sayali
+    for sar_pass in sar_pass_dirs:
+        sar_folder = os.path.join(SAR_dir, sar_pass)
+        print(f"Converting SAR pass {sar_pass} to PNG...")
+        sar_to_HHVVVH_bgr2rgb(sar_folder, f"{sar_folder}_processed/png")
 
     # 3. Split using JSON from original images (not patches)
     RGB_json_dir = dicts[0]["extract_json"]
     split(RGB_json_dir, div_line_coords)
 
-    # 4. Apply remove_black_rows_cols to each split directory
-    split_names = ["train", "val", "test"]
-    for modality in ["PS-RGB", "SAR-Intensity"]:
-        for split_name in split_names:
-            split_directory = os.path.join(f"{modality}_processed", "split", split_name)
-            remove_black_directory = split_directory + "_removeblack"
-            remove_black_rows_cols(split_directory, remove_black_directory, black_rate)
 
-    # 5. Extract patches from removeblack split images
-    for split_name in split_names:
-        for modality in ["PS-RGB", "SAR-Intensity"]:
-            input_directory = os.path.join(f"{modality}_processed", "split", split_name + "_removeblack")
-            output_directory = input_directory + f"_patches_{target_height}x{target_width}"
+
+    # # 4. Apply remove_black_rows_cols to each split directory
+    # split_names = ["train", "val", "test"]
+    # for modality in ["PS-RGB", "SAR-Intensity"]:
+    #     for split_name in split_names:
+    #         split_directory = os.path.join(orig_dir,f"{modality}_processed", "split", split_name)
+    #         remove_black_directory = split_directory + "_removeblack"
+    #         remove_black_rows_cols(split_directory, remove_black_directory, black_rate)
+
+    # # 5. Extract patches from removeblack split images
+    # for split_name in split_names:
+    #     for modality in ["PS-RGB", "SAR-Intensity"]:
+    #         input_directory = os.path.join(orig_dir,f"{modality}_processed", "split", split_name + "_removeblack")
+    #         output_directory = input_directory + f"_patches_{target_height}x{target_width}"
+    #         extract_patches(
+    #             RGB_directory=input_directory,
+    #             RGB_target_directory=output_directory,
+    #             target_height=target_height,
+    #             target_width=target_width,
+    #             min_leftover_ratio=min_leftover_ratio,
+    #             small_image_policy=small_image_policy
+    #         )
+
+    # # 6. Apply CLAHE to extracted SAR-Intensity patches
+    # for split_name in split_names:
+    #     sar_patch_dir = os.path.join(orig_dir,"SAR-Intensity_processed", "split", split_name + "_removeblack_patches_" + f"{target_height}x{target_width}")
+    #     clahe_sar_png_dir(sar_patch_dir)
+
+    # print("All processing done.")
+
+    #------------------------
+    # 4. Copy SAR into same train/val/test folders
+    #------------------------
+    for sar_pass in sar_pass_dirs:
+        src_root = os.path.join(SAR_dir, sar_pass + "_processed", "png")
+        dst_split = os.path.join(SAR_dir, sar_pass + "_processed", "split")
+
+        # Mirror RGB split directories
+        for split_name in ["train", "val", "test"]:
+            os.makedirs(os.path.join(dst_split, split_name), exist_ok=True)
+
+            for file in os.listdir(os.path.join(RGB_dir + "_processed", "split", split_name)):
+                src = os.path.join(src_root, file)
+                dst = os.path.join(dst_split, split_name, file)
+                if os.path.exists(src):
+                    shutil.copy2(src, dst)
+
+    #------------------------
+    # 5. Remove black rows/cols
+    #------------------------
+    for sar_pass in sar_pass_dirs + ["PS-RGB"]:
+        process_root = os.path.join(orig_dir, f"{sar_pass}_processed") if sar_pass == "PS-RGB" else os.path.join(SAR_dir, sar_pass + "_processed")
+
+        for split_name in ["train", "val", "test"]:
+            split_path = os.path.join(process_root, "split", split_name)
+            rem_path = split_path + "_removeblack"
+
+            os.makedirs(rem_path, exist_ok=True)
+            remove_black_rows_cols(split_path, rem_path, black_rate)
+
+    #------------------------
+    # 6. Patch Extraction for each modality
+    #------------------------
+    for split_name in ["train", "val", "test"]:
+
+        # RGB patches
+        rgb_in = os.path.join(orig_dir, "PS-RGB_processed", "split", split_name + "_removeblack")
+        rgb_out = rgb_in + f"_patches_{target_height}x{target_width}"
+        extract_patches(
+            RGB_directory=rgb_in,
+            RGB_target_directory=rgb_out,
+            target_height=target_height,
+            target_width=target_width,
+            min_leftover_ratio=min_leftover_ratio,
+            small_image_policy=small_image_policy
+        )
+
+        # Multi-SAR patches
+        for sar_pass in sar_pass_dirs:
+            sar_in = os.path.join(SAR_dir, sar_pass + "_processed", "split", split_name + "_removeblack")
+            sar_out = sar_in + f"_patches_{target_height}x{target_width}"
             extract_patches(
-                RGB_directory=input_directory,
-                RGB_target_directory=output_directory,
+                RGB_directory=sar_in,
+                RGB_target_directory=sar_out,
                 target_height=target_height,
                 target_width=target_width,
                 min_leftover_ratio=min_leftover_ratio,
                 small_image_policy=small_image_policy
             )
 
-    # 6. Apply CLAHE to extracted SAR-Intensity patches
-    for split_name in split_names:
-        sar_patch_dir = os.path.join("SAR-Intensity_processed", "split", split_name + "_removeblack_patches_" + f"{target_height}x{target_width}")
-        clahe_sar_png_dir(sar_patch_dir)
+    #------------------------
+    # 7. Apply CLAHE to SAR patches
+    #------------------------
+    for sar_pass in sar_pass_dirs:
+        for split_name in ["train", "val", "test"]:
+            patch_dir = os.path.join(
+                SAR_dir, f"{sar_pass}_processed", "split",
+                split_name + f"_removeblack_patches_{target_height}x{target_width}"
+            )
+            clahe_sar_png_dir(patch_dir)
 
-    print("All processing done.")
+    print("Multi-SAR preprocessing completed.")
 
 def clahe_sar_png_dir(sar_png_dir):
     
@@ -434,4 +547,5 @@ def clahe_sar_png_dir(sar_png_dir):
     
 
 if __name__ == "__main__":    
-    processing("/path/to/AOI_11_Rotterdam", ((595788.885371555, 5753195.131), (595788.885371555, 5753195.131), (596141.3430362847, 5745470.425), (596141.3430362847, 5745470.425)))
+    # processing("./AOI_11_Rotterdam", ((595788.885371555, 5753195.131), (595788.885371555, 5753195.131), (596141.3430362847, 5745470.425), (596141.3430362847, 5745470.425)))
+    processing("./AOI_11_Rotterdam", ((595788.885371555, 5753195.131), (595788.885371555, 5753195.131), (596141.3430362847, 5745470.425), (596141.3430362847, 5745470.425)),multisar=3)

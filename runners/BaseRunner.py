@@ -26,7 +26,7 @@ class BaseRunner(ABC):
         self.optimizer = None  # optimizer
         self.scheduler = None  # scheduler
         self.config = config  # config from configuration file
-        
+        self.use_ema = getattr(config, "use_ema", False)
         # set training params
         self.global_epoch = 0  # global epoch
         if config.args.sample_at_start:
@@ -55,25 +55,55 @@ class BaseRunner(ABC):
         
         
         self.print_model_summary(self.net)
+        # sayali-start
+        # # initialize EMA
+        # self.use_ema = False if not self.config.model.__contains__('EMA') else self.config.model.EMA.use_ema
+        # if self.use_ema:
+        #     self.ema = EMA(self.config.model.EMA.ema_decay)
+        #     self.update_ema_interval = self.config.model.EMA.update_ema_interval
+        #     self.start_ema_step = self.config.model.EMA.start_ema_step
+        #     self.ema.register(self.net)
 
-        # initialize EMA
-        self.use_ema = False if not self.config.model.__contains__('EMA') else self.config.model.EMA.use_ema
-        if self.use_ema:
-            self.ema = EMA(self.config.model.EMA.ema_decay)
-            self.update_ema_interval = self.config.model.EMA.update_ema_interval
-            self.start_ema_step = self.config.model.EMA.start_ema_step
-            self.ema.register(self.net)
+        # # load model from checkpoint
+        # self.load_model_from_checkpoint()
 
-        # load model from checkpoint
-        self.load_model_from_checkpoint()
+        # # initialize DDP
+        # if self.config.training.use_DDP:
+        #     self.net = DDP(self.net, device_ids=[self.config.training.local_rank], output_device=self.config.training.local_rank)
+        # else:
+        #     self.net = self.net.to(self.config.training.device[0])
+        # # self.ema.reset_device(self.net)
+        # ---- load model from checkpoint first (may set self.net weights) ----
+        model_states = self.load_model_from_checkpoint()
 
-        # initialize DDP
+        # ---- initialize DDP / device move ----
         if self.config.training.use_DDP:
+            # Wrap model in DDP (after loading checkpoint)
             self.net = DDP(self.net, device_ids=[self.config.training.local_rank], output_device=self.config.training.local_rank)
         else:
             self.net = self.net.to(self.config.training.device[0])
-        # self.ema.reset_device(self.net)
 
+        # ---- EMA: create/register AFTER model is on-device and after checkpoint load ----
+        self.use_ema = False if not self.config.model.__contains__('EMA') else self.config.model.EMA.use_ema
+        if self.use_ema:
+            # create EMA object
+            self.ema = EMA(self.config.model.EMA.ema_decay)
+            self.update_ema_interval = self.config.model.EMA.update_ema_interval
+            self.start_ema_step = self.config.model.EMA.start_ema_step
+
+            # if a checkpoint contained an EMA shadow, load it (model_states may be None)
+            if model_states is not None and 'ema' in model_states:
+                # load EMA shadow from checkpoint then ensure device matches
+                self.ema.shadow = model_states['ema']
+                self.ema.reset_device(self.net if not self.config.training.use_DDP else self.net.module)
+            else:
+                # register current model parameters into EMA.shadow (fresh run)
+                # register should accept the full current param set (works for DDP too)
+                if self.config.training.use_DDP:
+                    self.ema.register(self.net.module)
+                else:
+                    self.ema.register(self.net)
+        # sayali-end
     # save configuration file
     def save_config(self):
         save_path = os.path.join(self.config.result.ckpt_path, 'config.yaml')
@@ -108,7 +138,8 @@ class BaseRunner(ABC):
             self.global_step = model_states['step']
 
             # load model
-            self.net.load_state_dict(model_states['model'])
+            # self.net.load_state_dict(model_states['model']) - sayali
+            self.net.load_state_dict(model_states['model'], strict=False)
 
             # load ema
             if self.use_ema:
@@ -332,45 +363,98 @@ class BaseRunner(ABC):
         val_sampler = None
         test_sampler = None
         if self.config.training.use_DDP:
-            train_sampler = torch.utils.data.distributed.DistributedSampler(train_dataset)
-            val_sampler = torch.utils.data.distributed.DistributedSampler(val_dataset)
-            test_sampler = torch.utils.data.distributed.DistributedSampler(test_dataset)
+            world_size = torch.distributed.get_world_size()
+            rank = torch.distributed.get_rank()
+            per_gpu_batch = max(1, self.config.training.global_batch_size // world_size)
+
+            # Distributed Samplers
+            train_sampler = torch.utils.data.distributed.DistributedSampler(
+                train_dataset, num_replicas=world_size, rank=rank, shuffle=True
+            )
+            val_sampler = torch.utils.data.distributed.DistributedSampler(
+                val_dataset, num_replicas=world_size, rank=rank, shuffle=False
+            )
+            test_sampler = torch.utils.data.distributed.DistributedSampler(
+                test_dataset, num_replicas=world_size, rank=rank, shuffle=False
+            )
+
+            # DataLoaders
             train_loader = DataLoader(train_dataset,
-                                      batch_size=self.config.data.train.batch_size,
-                                      num_workers=0,
-                                      drop_last=True,
-                                      sampler=train_sampler)
+                                    batch_size=per_gpu_batch,
+                                    num_workers=0,
+                                    drop_last=True,
+                                    sampler=train_sampler)
             val_loader = DataLoader(val_dataset,
-                                    batch_size=self.config.data.val.batch_size,
+                                    batch_size=per_gpu_batch,
                                     num_workers=0,
                                     drop_last=True,
                                     sampler=val_sampler)
             test_loader = DataLoader(test_dataset,
-                                     batch_size=self.config.data.test.batch_size,
-                                     num_workers=0,
-                                     drop_last=True,
-                                     sampler=test_sampler)
+                                    batch_size=per_gpu_batch,
+                                    num_workers=0,
+                                    drop_last=True,
+                                    sampler=test_sampler)
         else:
             train_loader = DataLoader(train_dataset,
-                                      batch_size=self.config.data.train.batch_size,
-                                      shuffle=self.config.data.train.shuffle,
-                                      num_workers=0,
-                                      drop_last=True)
+                                    batch_size=self.config.data.train.batch_size,
+                                    shuffle=self.config.data.train.shuffle,
+                                    num_workers=0,
+                                    drop_last=True)
             val_loader = DataLoader(val_dataset,
                                     batch_size=self.config.data.val.batch_size,
                                     shuffle=self.config.data.val.shuffle,
                                     num_workers=0,
                                     drop_last=True)
             test_loader = DataLoader(test_dataset,
-                                     batch_size=self.config.data.test.batch_size,
-                                     shuffle=False,
-                                     num_workers=0,
-                                     drop_last=True)
+                                    batch_size=self.config.data.test.batch_size,
+                                    shuffle=False,
+                                    num_workers=0,
+                                    drop_last=True)
 
         epoch_length = len(train_loader)
         start_epoch = self.global_epoch
-        print(
-            f"start training {self.config.model.model_name} on {self.config.data.dataset_name}, {len(train_loader)} iters per epoch")
+        print(f"start training {self.config.model.model_name} on {self.config.data.dataset_name}, {epoch_length} iters per epoch")
+
+        # if self.config.training.use_DDP:
+        #     train_sampler = torch.utils.data.distributed.DistributedSampler(train_dataset)
+        #     val_sampler = torch.utils.data.distributed.DistributedSampler(val_dataset)
+        #     test_sampler = torch.utils.data.distributed.DistributedSampler(test_dataset)
+        #     train_loader = DataLoader(train_dataset,
+        #                               batch_size=self.config.data.train.batch_size,
+        #                               num_workers=0,
+        #                               drop_last=True,
+        #                               sampler=train_sampler)
+        #     val_loader = DataLoader(val_dataset,
+        #                             batch_size=self.config.data.val.batch_size,
+        #                             num_workers=0,
+        #                             drop_last=True,
+        #                             sampler=val_sampler)
+        #     test_loader = DataLoader(test_dataset,
+        #                              batch_size=self.config.data.test.batch_size,
+        #                              num_workers=0,
+        #                              drop_last=True,
+        #                              sampler=test_sampler)
+        # else:
+        #     train_loader = DataLoader(train_dataset,
+        #                               batch_size=self.config.data.train.batch_size,
+        #                               shuffle=self.config.data.train.shuffle,
+        #                               num_workers=0,
+        #                               drop_last=True)
+        #     val_loader = DataLoader(val_dataset,
+        #                             batch_size=self.config.data.val.batch_size,
+        #                             shuffle=self.config.data.val.shuffle,
+        #                             num_workers=0,
+        #                             drop_last=True)
+        #     test_loader = DataLoader(test_dataset,
+        #                              batch_size=self.config.data.test.batch_size,
+        #                              shuffle=False,
+        #                              num_workers=0,
+        #                              drop_last=True)
+
+        # epoch_length = len(train_loader)
+        # start_epoch = self.global_epoch
+        # print(
+        #     f"start training {self.config.model.model_name} on {self.config.data.dataset_name}, {len(train_loader)} iters per epoch")
         
         try:
             accumulate_grad_batches = self.config.training.accumulate_grad_batches

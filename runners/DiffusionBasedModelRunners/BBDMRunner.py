@@ -88,20 +88,94 @@ class BBDMRunner(DiffusionBaseRunner):
                 model_states['cond_latent_mean'] = self.net.cond_latent_mean
                 model_states['cond_latent_std'] = self.net.cond_latent_std
         return model_states, optimizer_scheduler_states
+# sayali
+    # def get_latent_mean_std(self):
+    #     train_dataset, val_dataset, test_dataset = get_dataset(self.config.data)
+    #     train_loader = DataLoader(train_dataset,
+    #                               batch_size=self.config.data.train.batch_size,
+    #                               shuffle=True,
+    #                               num_workers=8,
+    #                               drop_last=True)
+
+    #     total_ori_mean = None
+    #     total_ori_var = None
+    #     total_cond_mean = None
+    #     total_cond_var = None
+    #     max_batch_num = 30000 // self.config.data.train.batch_size
 
     def get_latent_mean_std(self):
         train_dataset, val_dataset, test_dataset = get_dataset(self.config.data)
-        train_loader = DataLoader(train_dataset,
-                                  batch_size=self.config.data.train.batch_size,
-                                  shuffle=True,
-                                  num_workers=8,
-                                  drop_last=True)
+
+        # Determine per-GPU batch size for DDP
+        if self.config.training.use_DDP:
+            world_size = torch.distributed.get_world_size()
+            rank = torch.distributed.get_rank()
+            per_gpu_batch = max(1, self.config.training.global_batch_size // world_size)
+
+            train_sampler = torch.utils.data.distributed.DistributedSampler(
+                train_dataset, num_replicas=world_size, rank=rank, shuffle=True
+            )
+
+            train_loader = DataLoader(
+                train_dataset,
+                batch_size=per_gpu_batch,
+                sampler=train_sampler,
+                num_workers=8,
+                drop_last=True
+            )
+        else:
+            train_loader = DataLoader(
+                train_dataset,
+                batch_size=self.config.data.train.batch_size,
+                shuffle=True,
+                num_workers=8,
+                drop_last=True
+            )
 
         total_ori_mean = None
         total_ori_var = None
         total_cond_mean = None
         total_cond_var = None
-        max_batch_num = 30000 // self.config.data.train.batch_size
+
+        max_batch_num = 30000 // (self.config.training.global_batch_size
+                                if hasattr(self.config.training, "global_batch_size") else self.config.data.train.batch_size)
+
+        for i, batch in enumerate(train_loader):
+            if i >= max_batch_num:
+                break
+
+            # Compute latent mean/std per batch
+            x, x_cond = batch
+            with torch.no_grad():
+                latent = self.encode(x, cond=False)
+                cond_latent = self.encode(x_cond, cond=True)
+
+                # running mean/var calculation
+                batch_mean = latent.mean(dim=(0, 2, 3))
+                batch_var = latent.var(dim=(0, 2, 3))
+                cond_mean = cond_latent.mean(dim=(0, 2, 3))
+                cond_var = cond_latent.var(dim=(0, 2, 3))
+
+                if total_ori_mean is None:
+                    total_ori_mean = batch_mean
+                    total_ori_var = batch_var
+                    total_cond_mean = cond_mean
+                    total_cond_var = cond_var
+                else:
+                    total_ori_mean += batch_mean
+                    total_ori_var += batch_var
+                    total_cond_mean += cond_mean
+                    total_cond_var += cond_var
+
+        # Final mean/var across batches
+        total_batches = min(len(train_loader), max_batch_num)
+        total_ori_mean /= total_batches
+        total_ori_var /= total_batches
+        total_cond_mean /= total_batches
+        total_cond_var /= total_batches
+
+        return total_ori_mean, total_ori_var, total_cond_mean, total_cond_var
+
 
         def calc_mean(batch, total_ori_mean=None, total_cond_mean=None):
             (x, x_name), (x_cond, x_cond_name) = batch
@@ -214,7 +288,13 @@ class BBDMRunner(DiffusionBaseRunner):
         if stage != 'test':
             self.writer.add_image(f'{stage}_skip_sample', image_grid, self.global_step, dataformats='HWC')
 
-        image_grid = get_image_grid(x_cond.to('cpu'), grid_size, to_normal=self.config.data.dataset_config.to_normal)
+        # If conditional is multi-pass (B, P, C, H, W) fuse for visualization
+        x_cond_vis = x_cond
+        if isinstance(x_cond_vis, torch.Tensor) and x_cond_vis.dim() == 5:
+            # mean over passes -> (B, C, H, W)
+            x_cond_vis = x_cond_vis.mean(dim=1)
+
+        image_grid = get_image_grid(x_cond_vis.to('cpu'), grid_size, to_normal=self.config.data.dataset_config.to_normal)
         im = Image.fromarray(image_grid)
         im.save(os.path.join(sample_path, 'condition.png'))
         if stage != 'test':
@@ -246,6 +326,11 @@ class BBDMRunner(DiffusionBaseRunner):
                 # sample = net.sample_vqgan(x)
                 for i in range(batch_size):
                     condition = x_cond[i].detach().clone()
+                    # if condition contains multiple passes (P, C, H, W) fuse before saving
+                    if isinstance(condition, torch.Tensor) and condition.dim() == 4:
+                        # (P, C, H, W) -> mean over P
+                        condition = condition.mean(dim=0)
+
                     gt = x[i]
                     result = sample[i]
                     if j == 0:

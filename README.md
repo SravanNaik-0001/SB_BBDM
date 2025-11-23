@@ -1,86 +1,188 @@
-# ConditionalBBDM-for-VHR-SAR-to-Optical
-This is the official implementation of [Conditional Brownian Bridge Diffusion Model for VHR SAR to Optical Image Translation](https://arxiv.org/abs/2408.07947).
-https://arxiv.org/abs/2408.07947
+🛰️ MVCBBDM – Multi-View Conditional Brownian Bridge Diffusion Model
 
-**Seon-Hoon Kim, Daewon Chung**
+- Extension of Conditional BBDM for SAR → Optical Translation
 
-![img](resources/Conditional_BBDM_Architecture.png)
+Joshi sayali shripad, 2025
 
-## License & Attribution
-This repository is based on the official BBDM implementation by Bo Li et al.
+📌 Overview
 
-BBDM was originally proposed in the paper:
+This repository extends the official implementation of Conditional Brownian Bridge Diffusion Model (CBBdM) for VHR SAR-to-Optical translation by introducing:
 
-    Li, Bo, Xue, Kaitao, Liu, Bin, & Lai, Yu-Kun.
-    BBDM: Image-to-image translation with Brownian bridge diffusion models.
-    In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2023, pp. 1952–1961.
+# 🌟 MVCBBDM – Multi-View Conditional BBDM
 
-    https://arxiv.org/abs/2205.07680
+A novel diffusion-based framework that conditions on multiple SAR views or modalities to improve semantic consistency, robustness, and texture fidelity.
 
-The original source code is licensed under the MIT License, and this repository continues to comply with its terms.
+This README describes:
 
-This repo is heavily dependent on [LDM](https://github.com/CompVis/latent-diffusion) and [BBDM](https://github.com/xuekt98/BBDM).
+Part 0 — Environment + Dataset Setup
 
-## Requirements
+Part 1 — Reproducing Conditional BBDM (baseline)
+
+Part 2 — Training & Evaluating MVCBBDM (our novelty)
+
+# Part 0 — Environment, VQGAN, and Dataset Setup
+## 🔧 0.1 Create the Conda Environment
 ```commandline
-cond env create -f environment.yml
-conda activate ConditionalBBDM
+conda env create -f environment.yml
+conda activate MVCBBDM
+pip install requirements.txt
 ```
+## 📥 0.2 Download VQGAN Checkpoint
 
-## Data preparation
-### Paired translation task
-For datasets that have paired image data, the path should be formatted as:
-```yaml
-your_dataset_path/train/SAR  # training SAR imagery
-your_dataset_path/train/Optical  # training ground truth
-your_dataset_path/val/SAR  # validating SAR imagery
-your_dataset_path/val/Optical  # validating ground truth
-your_dataset_path/test/SAR  # testing SAR imagery
-your_dataset_path/test/Optical  # testing ground truth
+Download the VQGAN checkpoint from the official Latent Diffusion Models repository:
 
+- LDM repo (VQGAN weights):
+https://github.com/CompVis/latent-diffusion
+```commandline
+VQGAN/vq-f4/
+         └── model.ckpt
 ```
-After that, the dataset configuration should be specified in config file as:
-```yaml
+- make sure your configuration file points to it. For ex: in Template-ConditionalSARtoOptical.yaml
+```commandline
+vqgan_ckpt_path: "checkpoints/vqgan/model.ckpt"
+```
+## 📦 0.3 Download Your Dataset (Kaggle)
+- If you want to use the MSAW dataset,download it through kaggle a
+or aws
+-  After that, the dataset configuration should be specified in config file(Ex: Template-ConditionalSARtoOptical.yaml) as:
+```commandline
 dataset_name: 'your_dataset_name'
 dataset_type: 'SARtoOptical'
 dataset_config:
   dataset_path: 'your_dataset_path'
 ```
 
-### MSAW Dataset Preparation
-If you want to use the MSAW dataset, you can preprocess it using the provided `MSAW_processing.py` script.
+# Part 1 — Reproducing Conditional BBDM
+## 🗂️ 1.1 Data Preprocessing
 
-1. Place the original MSAW data in an appropriate directory.
-2. Prepare the division line coordinates (see `division_line_coordinates.txt` for an example).
-3. Run the preprocessing script as follows:
-   ```bash
-   python MSAW_processing.py --orig_dir [path_to_original_data] --target_height 512 --target_width 512
-   ```
-
-
-## Train and Test
-### Specify your configuration file
-Modify the configuration file based on our templates in <font color=violet><b>configs/Template-*.yaml</b></font>
-Don't forget to specify your VQGAN checkpoint path and dataset path.
-
-### Run
+- Place the original MSAW data in an appropriate directory.
+- Prepare the division line coordinates (see division_line_coordinates.txt for an example).
+Run the preprocessing script as follows: 
 ```commandline
-sh shell/Template-ConditionalSARtoOptical.sh
+python MSAW_processing.py --orig_dir [path_to_original_data] --target_height 512 --target_width 512
+```
+- After prepprocessing, prepare your dataset in the following structure:
+```commandline
+your_dataset/train/EO/
+your_dataset/train/SAR/
+
+your_dataset/val/EO/
+your_dataset/val/SAR/
+
+your_dataset/test/EO/
+your_dataset/test/SAR/
+```
+## 🏋️‍♂️ 1.2 Train CBBdM
+
+- You can start from 0th epoch:
+```commandline
+python main1.py --config configs/Template-ConditionalSARtoOptical.yaml --train --sample_at_start --save_top --sample_to_eval --gpu_ids 1,2,3
+```
+- Or, you can resume the training with best epoch model(x) (checkpoint - results/MSAW-512/LBBDM-f4/checkpoint) so far
+```commandline
+python main1.py --config configs/Template-ConditionalSARtoOptical.yaml --train --sample_at_start --save_top --sample_to_eval --gpu_ids 1,2,3,4,5,6,7,8,9,10 --resume_model results/MSAW-512/LBBDM-f4/checkpoint/top_model_epoch_x.pth
+
+```
+## 🔍 1.3 Test CBBdM
+- sample with best epoch model(checkpoint - results/MSAW-512/LBBDM-f4/checkpoint) to see the best results 
+```
+python main1.py --config configs/Template-ConditionalSARtoOptical.yaml --sample_to_eval --gpu_ids 0,1,2,3,4,5 --resume_model results/MSAW-512/LBBDM-f4/checkpoint/top_model_epoch_x.pth
+```
+- Output images will be saved to(FOR EX):
+```
+results/MSAW-512/LBBDM-f4/sample_to_eval
+```
+## 📊 1.4 Evaluation Commands
+
+- Typical evaluation metrics:
+  - SSIM
+  - PSNR
+  - LPIPS
+  - FID
+
+```command line
+sh shell/evaluationScript.sh
 ```
 
-## Pretrained Models
-For simplicity, we re-trained all of the models based on the same VQGAN model from LDM.
 
-The pre-trained VQGAN models provided by LDM can be directly used for all tasks.  
-https://github.com/CompVis/latent-diffusion#bibtex
+# Part 2 — MV-CBBDM
+## 🗂️ 2.1 Data Preprocessing
 
-## Citation
+- Place the original MSAW data in an appropriate directory.
+- Prepare the division line coordinates (see division_line_coordinates.txt for an example).
+- Make the SAR images into multi passes by using augementation or other techniques (change no. of passes if you need)
+```commandline
+python sar_multipass.py 
 ```
-@article{kim2025conditional,
-  title={Conditional brownian bridge diffusion model for vhr sar to optical image translation},
-  author={Kim, Seon-Hoon and Chung, Daewon},
-  journal={IEEE Geoscience and Remote Sensing Letters},
-  year={2025},
-  publisher={IEEE}
-}
+- Run the preprocessing script as follows: 
+```commandline
+python msaw_processing_mvcbbdm.py --orig_dir [path_to_original_data] --target_height 512 --target_width 512 
+```
+- After prepprocessing, prepare your dataset in the following structure:
+```commandline
+your_dataset/train/EO/
+your_dataset/train/SAR/pass1
+...
+your_dataset/train/SAR/passk
+
+your_dataset/val/EO/
+your_dataset/val/SAR/pass1
+...
+your_dataset/train/SAR/passk
+
+your_dataset/test/EO/
+your_dataset/test/SAR/pass1
+...
+your_dataset/train/SAR/passk
+
+```
+
+- change the configuration of file (You need to change dataset type , fusion type)
+```
+data:
+  dataset_name: 'MSAW-512'
+  dataset_type: 'SARtoOptical_MultiPass'
+  dataset_config:
+    dataset_path: '/u/student/2024/cs24mtech12003/sayali/ConditionalBBDM-for-VHR-SAR-to-Optical1/AOI_11_Rotterdam'
+
+model:
+  model_name: "LBBDM-f4" # part of result path
+  model_type: "LBBDM" # specify a module
+  fusion:
+    type: "cross_attention"   # mean, max, conv3d, channel_attention, cross_attention
+    hidden: 64
+    in_channels: 3
+    embed_dim: 256
+    n_heads: 4
+```
+## 🏋️‍♂️ 2.2 Train MVCBBdM
+
+- Same as cbbdm - You can start from 0th epoch:
+```commandline
+python main1.py --config configs/Template-ConditionalSARtoOptical.yaml --train --sample_at_start --save_top --sample_to_eval --gpu_ids 1,2,3
+```
+- Or, you can resume the training with best epoch model(x) (checkpoint - results/MSAW-512/LBBDM-f4/checkpoint) so far
+```commandline
+python main1.py --config configs/Template-ConditionalSARtoOptical.yaml --train --sample_at_start --save_top --sample_to_eval --gpu_ids 1,2,3,4,5,6,7,8,9,10 --resume_model results/MSAW-512/LBBDM-f4/checkpoint/top_model_epoch_x.pth
+
+```
+## 🔍 2.3 Test MVCBBdM
+- sample with best epoch model(checkpoint - results/MSAW-512/LBBDM-f4/checkpoint) to see the best results 
+```
+python main1.py --config configs/Template-ConditionalSARtoOptical.yaml --sample_to_eval --gpu_ids 0,1,2,3,4,5 --resume_model results/MSAW-512/LBBDM-f4/checkpoint/top_model_epoch_x.pth
+```
+- Output images will be saved to(FOR EX):
+```
+results/MSAW-512/LBBDM-f4/sample_to_eval
+```
+## 📊 2.4 Evaluation Commands
+
+- Typical evaluation metrics:
+  - SSIM
+  - PSNR
+  - LPIPS
+  - FID
+
+```command line
+sh shell/evaluationScript.sh
 ```

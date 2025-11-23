@@ -1,31 +1,34 @@
 # Latent Brownian Bridge Diffusion Model Template(Latent Space)
 runner: "BBDMRunner"
 training:
-  n_epochs: 24
+  global_batch_size: 1 # total batch size for all gpus
+  # n_epochs: 50
+  n_epochs: 60
   n_steps: 99999999
   save_interval: 1
   sample_interval: 1
   validation_interval: 1
-  accumulate_grad_batches: 2
+  accumulate_grad_batches: 1
+  mixed_precision: True
 
 testing:
   clip_denoised: False
   sample_num: 1
 
 data:
-  dataset_name: 'dataset_name'
-  dataset_type: 'SARtoOptical'
+  dataset_name: 'MSAW-512'
+  dataset_type: 'SARtoOptical_MultiPass'
   dataset_config:
-    dataset_path: '/path/to/examples/SARtoOptical'
+    dataset_path: '/u/student/2024/cs24mtech12003/sayali/ConditionalBBDM-for-VHR-SAR-to-Optical1/AOI_11_Rotterdam'
     image_size: 512
     channels: 3
     to_normal: True
     flip: True
   train:
-    batch_size: 1
+    # batch_size: 1
     shuffle: True
   val:
-    batch_size: 8
+    # batch_size: 8
     shuffle: True
   test:
     batch_size: 4
@@ -37,9 +40,17 @@ model:
   latent_before_quant_conv: False
   normalize_latent: False
   only_load_latent_mean_std: False
-  # model_load_path:  # model checkpoint path
-  # optim_sche_load_path:  # optimizer scheduler checkpoint path
+  # model_load_path: './results/MSAW-512/LBBDM-f4/checkpoint/latest_model_3.pth'  # model checkpoint path
+  # optim_sche_load_path: './results/MSAW-512/LBBDM-f4/checkpoint/latest_optim_sche_3.pth' # optimizer scheduler checkpoint path
+  # sayali-start
+  fusion:
+    type: "cross_attention"   # mean, max, conv3d, channel_attention, cross_attention
+    # hidden: 64
+    in_channels: 3
+    embed_dim: 256
+    n_heads: 4
 
+    # sayali-end
   EMA:
     use_ema: True
     ema_decay: 0.995
@@ -53,7 +64,7 @@ model:
 
   VQGAN:
     params:
-      ckpt_path: 'CompVis/ldm-super-resolution-4x-openimages/diffusion_pytorch_model.fp16.bin'
+      ckpt_path: '/u/student/2024/cs24mtech12003/sayali/ConditionalBBDM-for-VHR-SAR-to-Optical1/VQGAN/vq-f4/model.ckpt'
       embed_dim: 3
       n_embed: 8192
       ddconfig:
@@ -74,11 +85,14 @@ model:
       lossconfig:
         target: torch.nn.Identity
 
+
+
   BB:
     optimizer:
       weight_decay: 0.000
       optimizer: 'Adam'
-      lr: 1.e-4
+      # lr: 1.e-4
+      lr: 5.e-5
       beta1: 0.9
 
     lr_scheduler:
@@ -95,8 +109,9 @@ model:
 
       skip_sample: True
       sample_type: 'linear' # options {"linear", "sin"}
-      sample_step: 200
+      # sample_step: 200
 
+      sample_step: 200
       num_timesteps: 1000 # timesteps
       eta: 1.0 # DDIM reverse process eta
       max_var: 1.0 # maximum variance

@@ -4,7 +4,7 @@ from torch.nn import functional as F
 import numpy as np
 from torchvision import transforms
 from utils import fspecial_gauss
-from SteerPyrComplex import SteerablePyramid
+from steerablePyramid import SteerablePyramid
 import math
 class CW_SSIM(torch.nn.Module):
     '''
