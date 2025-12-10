@@ -17,7 +17,7 @@ testing:
 
 data:
   dataset_name: 'MSAW-512'
-  dataset_type: 'SARtoOptical_MultiPass'
+  dataset_type: 'SARtoOptical'
   dataset_config:
     dataset_path: '/u/student/2024/cs24mtech12003/sayali/ConditionalBBDM-for-VHR-SAR-to-Optical1/AOI_11_Rotterdam'
     image_size: 512
@@ -43,12 +43,11 @@ model:
   # model_load_path: './results/MSAW-512/LBBDM-f4/checkpoint/latest_model_3.pth'  # model checkpoint path
   # optim_sche_load_path: './results/MSAW-512/LBBDM-f4/checkpoint/latest_optim_sche_3.pth' # optimizer scheduler checkpoint path
   # sayali-start
-  fusion:
-    type: "cross_attention"   # mean, max, conv3d, channel_attention, cross_attention
+  #fusion:
+  #  type: "cross_attention"   # mean, max, conv3d, channel_attention, cross_attention
     # hidden: 64
-    in_channels: 3
-    embed_dim: 256
-    n_heads: 4
+  ## embed_dim: 256
+  #  n_heads: 4
 
     # sayali-end
   EMA:
@@ -106,6 +105,8 @@ model:
       mt_type: 'linear' # options {'linear', 'sin'}
       objective: 'grad' # options {'grad', 'noise', 'ysubx'}
       loss_type: 'l1' # options {'l1', 'l2'}
+      #use_sb_finetune = False 
+      #lambda_sb_vel   = 0.0
 
       skip_sample: True
       sample_type: 'linear' # options {"linear", "sin"}

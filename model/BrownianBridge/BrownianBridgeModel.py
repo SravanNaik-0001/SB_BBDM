@@ -32,6 +32,14 @@ class BrownianBridgeModel(nn.Module):
         self.loss_type = model_params.loss_type
         self.objective = model_params.objective
 
+        # ============================
+        # CHANGES ARE MADE HERE
+        # extra flags for SB-style finetuning 
+        # ============================
+        self.use_sb_finetune = getattr(model_params, "use_sb_finetune", True)
+        self.lambda_sb_vel = getattr(model_params, "lambda_sb_vel", 0.1)
+        # ============================
+
         # UNet
         self.image_size = model_params.UNetParams.image_size
         self.channels = model_params.UNetParams.in_channels
@@ -111,6 +119,9 @@ class BrownianBridgeModel(nn.Module):
         x_t, objective = self.q_sample(x0, y, t, noise)
         objective_recon = self.denoise_fn(x_t, timesteps=t, context=context)
 
+        # ============================
+        # ORIGINAL CBBDM RECONSTRUCTION LOSS (UNCHANGED)
+        # ============================
         if self.loss_type == 'l1':
             recloss = (objective - objective_recon).abs().mean()
         elif self.loss_type == 'l2':
@@ -119,11 +130,42 @@ class BrownianBridgeModel(nn.Module):
             raise NotImplementedError()
 
         x0_recon = self.predict_x0_from_objective(x_t, y, t, objective_recon)
+
+        # ============================
+        # CHANGES ARE MADE HERE
+        # SB-STYLE VELOCITY FINETUNING LOSS (NEW UPDATE)
+        # ============================
+        sb_vel_loss = torch.tensor(0.0, device=x0.device)
+
+        if self.use_sb_finetune and self.lambda_sb_vel > 0.0:
+            # continuous time TAU in (0,1)
+            # add 0.5 for midpoint in the discrete interval [t, t+1)
+            tau = (t.float() + 0.5) / float(self.num_timesteps)   # [B]
+            tau = tau.view(-1, 1, 1, 1)                           # [B,1,1,1] for broadcasting
+
+            # avoid division by zero near t=1
+            one_minus_tau = (1.0 - tau).clamp(min=1e-4)
+
+            # target forward "velocity" towards y: (y - x_t) / (1 - τ)
+            v_target = (y - x_t) / one_minus_tau
+
+            # for a first version, reuse objective_recon as velocity prediction
+            # you can later replace this with a separate 1x1 conv head if desired
+            v_pred = objective_recon
+
+            sb_vel_loss = F.mse_loss(v_pred, v_target)
+
+        # combine losses
+        total_loss = recloss + self.lambda_sb_vel * sb_vel_loss
+        # ============================
+
         log_dict = {
-            "loss": recloss,
+            "loss": total_loss,
+            "cbddm_loss": recloss,
+            "sb_vel_loss": sb_vel_loss.detach(),
             "x0_recon": x0_recon
         }
-        return recloss, log_dict
+        return total_loss, log_dict
 
     def q_sample(self, x0, y, t, noise=None):
         noise = default(noise, lambda: torch.randn_like(x0))
