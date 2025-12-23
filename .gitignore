@@ -1,27 +1,27 @@
-# DATASETS
-AOI_11_Rotterdam/
-datasets/
-
-# VQGAN MODELS (BIG FILES)
-VQGAN/
-
-# RESULTS / LOGS
-results/
-nohup.out
-*.txt
-
-# CHECKPOINTS
-*.ckpt
-*.pth
-*.bin
-
-# CACHE
+# Python / Conda
 __pycache__/
-
-# OTHER LARGE FILES
-*.npz
-*.npy
-
-# TEMP / PYTHON BYTECODE
 *.pyc
+.env
+.conda/
+.cache/
+
+# Datasets
+datasets/
+AOI_11_Rotterdam/
+
+# Training outputs / logs
+results/
+checkpoint/
+checkpoints/
+log/
+logs/
+*.txt
+nohup.out
+
+# Large models / weights
+VQGAN/
+model/VQGAN/
+
+# VS Code
+.vscode/
 
