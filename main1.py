@@ -17,12 +17,18 @@ parser.add_argument('--sample_at_start', action='store_true', default=False, hel
 parser.add_argument('--save_top', action='store_true', default=False, help="save top loss checkpoint")
 parser.add_argument('--sample_to_eval', action='store_true', default=True, help='sample for evaluation')
 parser.add_argument('--gpu_ids', type=str)
-# parser.add_argument('--port', type=str, default='12355', help='DDP master port')
 parser.add_argument('--port', type=str, default='auto')
 parser.add_argument('--resume_model', type=str, default=None, help='model checkpoint')
 parser.add_argument('--resume_optim', type=str, default=None, help='optimizer checkpoint')
 parser.add_argument('--max_epoch', type=int, default=None, help='optimizer checkpoint')
 parser.add_argument('--max_steps', type=int, default=None, help='optimizer checkpoint')
+
+# ===== SB CHANGE START =====
+# New flag to indicate SB-finetuning stage
+parser.add_argument('--sb_finetune', action='store_true', default=False,
+                    help='Enable SB finetuning mode (loads checkpoint but resets training counters)')
+# ===== SB CHANGE END =====
+
 args, unknown = parser.parse_known_args()
 
 # --------------------------
@@ -65,16 +71,42 @@ def parse_args_and_config():
     namespace_config = dict2namespace(dict_config)
     namespace_config.args = args
 
+    # Override model/optimizer resume paths if passed
     if args.resume_model is not None:
         namespace_config.model.model_load_path = args.resume_model
     if args.resume_optim is not None:
         namespace_config.model.optim_sche_load_path = args.resume_optim
+
+    # Override max epoch/steps if passed manually
     if args.max_epoch is not None:
         namespace_config.training.n_epochs = args.max_epoch
     if args.max_steps is not None:
         namespace_config.training.n_steps = args.max_steps
 
+    # ===== SB CHANGE START =====
+    # Enable SB-finetune behavior
+    if args.sb_finetune:
+        print("SB-FINETUNE MODE: Enabled")
+        if not hasattr(namespace_config, "BB"):
+            raise ValueError("Config missing BB section required for SB finetuning")
+
+        if not hasattr(namespace_config.model.BB, "params"):
+            raise ValueError("Config missing model.BB.params section required for SB finetuning")
+
+        # Mark SB-finetune in config
+        namespace_config.model.BB.params.use_sb_finetune = True
+
+        # SB finetune should ALWAYS restart epochs & steps unless user explicitly overrides
+        print("SB-FINETUNE: Resetting training counters to start from epoch 0 & step 0")
+
+        namespace_config.training.reset_training_counters = True
+    else:
+        namespace_config.model.BB.params.use_sb_finetune = False
+        namespace_config.training.reset_training_counters = False
+    # ===== SB CHANGE END =====
+
     return namespace_config, namespace2dict(namespace_config)
+
 
 # --------------------------
 # Step 6: DDP function
@@ -85,7 +117,6 @@ def DDP_run_fn(rank, world_size, config):
     config.training.device = [device]
     config.training.local_rank = rank
 
-    # Per-GPU batch size
     if hasattr(config.training, 'global_batch_size'):
         config.training.batch_size = max(1, config.training.global_batch_size // world_size)
 
@@ -135,76 +166,56 @@ def DDP_launcher(world_size, run_fn, config):
 # --------------------------
 # Step 9: Main
 # --------------------------
-# def main():
-#     nconfig, dconfig = parse_args_and_config()
-
-#     if args.gpu_ids == "-1":  # CPU only
-#         print('Using CPU for computation.')
-#         nconfig.training.use_DDP = False
-#         CPU_singleGPU_launcher(nconfig)
-#     else:
-#         gpu_list = args.gpu_ids.split(",")
-#         if len(gpu_list) > 1:
-#             nconfig.training.use_DDP = True
-#             DDP_launcher(world_size=len(gpu_list), run_fn=DDP_run_fn, config=nconfig)
-#         else:  # Single GPU
-#             nconfig.training.use_DDP = False
-#             CPU_singleGPU_launcher(nconfig)
-
 def main():
     import torch
     torch.cuda.empty_cache()
-    # Parse config and command-line arguments
+
     nconfig, dconfig = parse_args_and_config()
-    args = nconfig.args  # ensure args is accessible
+    args = nconfig.args
+
     if 'SLURM_NODELIST' in os.environ:
         master_addr = os.popen("scontrol show hostnames $SLURM_NODELIST | head -n 1").read().strip()
     else:
         master_addr = 'localhost'
 
     os.environ['MASTER_ADDR'] = master_addr
-    # os.environ['MASTER_PORT'] = args.port
+
     if args.port == "auto":
         import random
         port = str(random.randint(20000, 65000))
-        print(f"🔀 Auto-selected MASTER_PORT={port}")
+        print(f"Auto-selected MASTER_PORT={port}")
         os.environ["MASTER_PORT"] = port
     else:
         os.environ["MASTER_PORT"] = args.port
 
     print(f"MASTER_ADDR={master_addr}, MASTER_PORT={args.port}")
-    # 🔹 Handle 'all' GPUs case
+
     if args.gpu_ids.lower() == "all":
-        # import torch
         num_gpus = torch.cuda.device_count()
         if num_gpus == 0:
-            print("⚠️ No GPUs detected. Falling back to CPU.")
+            print("No GPUs detected. Using CPU.")
             args.gpu_ids = "-1"
         else:
             args.gpu_ids = ",".join(str(i) for i in range(num_gpus))
-            print(f"🧠 Using all available GPUs: {args.gpu_ids}")
+            print(f"Using all GPUs: {args.gpu_ids}")
 
-    # 🔹 CPU mode
     if args.gpu_ids == "-1":
-        print("🖥️ Using CPU for computation.")
+        print("Using CPU.")
         nconfig.training.use_DDP = False
         nconfig.training.device = [torch.device("cpu")]
         CPU_singleGPU_launcher(nconfig)
         return
 
-    # 🔹 GPU mode
     gpu_list = args.gpu_ids.split(",")
-    os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu_ids  # set before torch uses GPUs
+    os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu_ids
 
     if len(gpu_list) > 1:
-        # Multi-GPU training (DDP)
-        print(f"🚀 Launching DDP training on {len(gpu_list)} GPUs ({args.gpu_ids})")
+        print(f"Launching DDP on {len(gpu_list)} GPUs")
         nconfig.training.use_DDP = True
         DDP_launcher(world_size=len(gpu_list), run_fn=DDP_run_fn, config=nconfig)
     else:
-        # Single GPU
         device = torch.device(f"cuda:{gpu_list[0]}")
-        print(f"🎯 Using single GPU: {device}")
+        print(f"Using single GPU: {device}")
         nconfig.training.use_DDP = False
         nconfig.training.device = [device]
         CPU_singleGPU_launcher(nconfig)

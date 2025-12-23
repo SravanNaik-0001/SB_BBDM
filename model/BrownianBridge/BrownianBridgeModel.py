@@ -34,10 +34,10 @@ class BrownianBridgeModel(nn.Module):
 
         # ============================
         # CHANGES ARE MADE HERE
-        # extra flags for SB-style finetuning 
+        # SB finetune flags with safe defaults
         # ============================
-        self.use_sb_finetune = getattr(model_params, "use_sb_finetune", True)
-        self.lambda_sb_vel = getattr(model_params, "lambda_sb_vel", 0.1)
+        self.use_sb_finetune = getattr(model_params, "use_sb_finetune", False)
+        self.lambda_sb_vel = getattr(model_params, "lambda_sb_vel", 0.0)
         # ============================
 
         # UNet
@@ -46,6 +46,14 @@ class BrownianBridgeModel(nn.Module):
         self.condition_key = model_params.UNetParams.condition_key
 
         self.denoise_fn = UNetModel(**vars(model_params.UNetParams))
+
+        # ===== CHANGES ARE MADE HERE =====
+        # small 1x1 conv velocity head to predict SB velocity from (x_t, objective_recon)
+        # input channels = 2 * self.channels (we concat x_t and objective_recon)
+        # output channels = self.channels (velocity shape same as image)
+        # this separates velocity prediction from the CBBDM objective head
+        self.vel_head = nn.Conv2d(2 * self.channels, self.channels, kernel_size=1)
+        # ===== CHANGES ARE MADE HERE =====
 
     def register_schedule(self):
         T = self.num_timesteps
@@ -88,10 +96,14 @@ class BrownianBridgeModel(nn.Module):
 
     def apply(self, weight_init):
         self.denoise_fn.apply(weight_init)
+        # also init vel_head if needed
+        self.vel_head.apply(weight_init)
         return self
 
     def get_parameters(self):
-        return self.denoise_fn.parameters()
+        # include vel_head parameters
+        params = list(self.denoise_fn.parameters()) + list(self.vel_head.parameters())
+        return params
 
     def forward(self, x, y, context=None):
         if self.condition_key == "nocond":
@@ -111,7 +123,7 @@ class BrownianBridgeModel(nn.Module):
         :param y_ori: original source domain image
         :param t: timestep
         :param noise: Standard Gaussian Noise
-        :return: loss
+        :return: loss, log_dict
         """
         b, c, h, w = x0.shape
         noise = default(noise, lambda: torch.randn_like(x0))
@@ -132,36 +144,39 @@ class BrownianBridgeModel(nn.Module):
         x0_recon = self.predict_x0_from_objective(x_t, y, t, objective_recon)
 
         # ============================
-        # CHANGES ARE MADE HERE
+        # ===== CHANGES ARE MADE HERE =====
         # SB-STYLE VELOCITY FINETUNING LOSS (NEW UPDATE)
-        # ============================
+        # - use m_t (interpolation coef) as τ
+        # - compute v_target = (y - x_t) / (1 - τ)
+        # - predict v_pred via a small vel_head that consumes (x_t, objective_recon)
+        # ===== CHANGES ARE MADE HERE =====
         sb_vel_loss = torch.tensor(0.0, device=x0.device)
 
-        if self.use_sb_finetune and self.lambda_sb_vel > 0.0:
-            # continuous time TAU in (0,1)
-            # add 0.5 for midpoint in the discrete interval [t, t+1)
-            tau = (t.float() + 0.5) / float(self.num_timesteps)   # [B]
-            tau = tau.view(-1, 1, 1, 1)                           # [B,1,1,1] for broadcasting
-
-            # avoid division by zero near t=1
+        if self.use_sb_finetune and (self.lambda_sb_vel > 0.0):
+            # extract m_t (shape broadcastable to image)
+            m_t = extract(self.m_t, t, x_t.shape)   # shape [B,1,1,1]
+            tau = m_t
             one_minus_tau = (1.0 - tau).clamp(min=1e-4)
 
-            # target forward "velocity" towards y: (y - x_t) / (1 - τ)
+            # target forward velocity towards y
             v_target = (y - x_t) / one_minus_tau
 
-            # for a first version, reuse objective_recon as velocity prediction
-            # you can later replace this with a separate 1x1 conv head if desired
-            v_pred = objective_recon
+            # prepare input for velocity head: concat x_t and objective_recon along channels
+            v_input = torch.cat([x_t, objective_recon], dim=1)  # [B, 2*C, H, W]
 
+            # predict velocity with vel_head (1x1 conv)
+            v_pred = self.vel_head(v_input)
+
+            # MSE between predicted velocity and target
             sb_vel_loss = F.mse_loss(v_pred, v_target)
 
-        # combine losses
+        # combine losses (keep original CBBDM term + SB velocity regularizer)
         total_loss = recloss + self.lambda_sb_vel * sb_vel_loss
         # ============================
 
         log_dict = {
             "loss": total_loss,
-            "cbddm_loss": recloss,
+            "cbddm_loss": recloss.detach(),
             "sb_vel_loss": sb_vel_loss.detach(),
             "x0_recon": x0_recon
         }

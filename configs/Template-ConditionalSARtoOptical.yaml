@@ -1,9 +1,9 @@
-# Latent Brownian Bridge Diffusion Model Template(Latent Space)
+# Latent Brownian Bridge Diffusion Model Template (Latent Space)
 runner: "BBDMRunner"
 training:
   global_batch_size: 1 # total batch size for all gpus
   # n_epochs: 50
-  n_epochs: 60
+  n_epochs: 30
   n_steps: 99999999
   save_interval: 1
   sample_interval: 1
@@ -25,11 +25,11 @@ data:
     to_normal: True
     flip: True
   train:
-    # batch_size: 1
+    batch_size: 1
     shuffle: True
   val:
-    # batch_size: 8
-    shuffle: True
+     batch_size: 8
+     shuffle: True
   test:
     batch_size: 4
     # shuffle: False
@@ -38,23 +38,26 @@ model:
   model_name: "LBBDM-f4" # part of result path
   model_type: "LBBDM" # specify a module
   latent_before_quant_conv: False
-  normalize_latent: False
-  only_load_latent_mean_std: False
-  # model_load_path: './results/MSAW-512/LBBDM-f4/checkpoint/latest_model_3.pth'  # model checkpoint path
-  # optim_sche_load_path: './results/MSAW-512/LBBDM-f4/checkpoint/latest_optim_sche_3.pth' # optimizer scheduler checkpoint path
-  # sayali-start
-  #fusion:
-  #  type: "cross_attention"   # mean, max, conv3d, channel_attention, cross_attention
-    # hidden: 64
-  ## embed_dim: 256
-  #  n_heads: 4
 
-    # sayali-end
+  # enable latent normalization (Q1: Yes)
+  normalize_latent: True
+
+  only_load_latent_mean_std: False
+  # Uncomment and set paths below if you want to resume from checkpoints:
+  # model_load_path: './results/MSAW-512/LBBDM-f4/checkpoint/latest_model_3.pth'
+  # optim_sche_load_path: './results/MSAW-512/LBBDM-f4/checkpoint/latest_optim_sche_3.pth'
+
   EMA:
     use_ema: True
     ema_decay: 0.995
     update_ema_interval: 8 # step
     start_ema_step: 30000
+
+  # Fusion configuration for multi-view SAR conditional inputs (Q3: multi-view)
+  fusion:
+    type: "cross_attention"   # options: mean, max, channel_attention, cross_attention
+    embed_dim: 256
+    n_heads: 4
 
   CondStageParams:
     n_stages: 2
@@ -84,8 +87,6 @@ model:
       lossconfig:
         target: torch.nn.Identity
 
-
-
   BB:
     optimizer:
       weight_decay: 0.000
@@ -105,13 +106,13 @@ model:
       mt_type: 'linear' # options {'linear', 'sin'}
       objective: 'grad' # options {'grad', 'noise', 'ysubx'}
       loss_type: 'l1' # options {'l1', 'l2'}
-      #use_sb_finetune = False 
-      #lambda_sb_vel   = 0.0
+
+      # SB finetune flags 
+      use_sb_finetune: True
+      lambda_sb_vel: 0.1
 
       skip_sample: True
       sample_type: 'linear' # options {"linear", "sin"}
-      # sample_step: 200
-
       sample_step: 200
       num_timesteps: 1000 # timesteps
       eta: 1.0 # DDIM reverse process eta
